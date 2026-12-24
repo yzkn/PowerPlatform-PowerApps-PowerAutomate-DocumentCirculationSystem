@@ -1,0 +1,14 @@
+<environmentvariabledefinition schemaname="ya_ueno_reminddays">
+  <defaultvalue>3</defaultvalue>
+  <description default="公開終了日の何日前から、未確認の人に催促のメールを送るか">
+    <label description="公開終了日の何日前から、未確認の人に催促のメールを送るか" languagecode="1041" />
+  </description>
+  <displayname default="Ueno 催促を始める日数">
+    <label description="Ueno 催促を始める日数" languagecode="1041" />
+  </displayname>
+  <introducedversion>1.1.0.0</introducedversion>
+  <iscustomizable>1</iscustomizable>
+  <isrequired>0</isrequired>
+  <secretstore>0</secretstore>
+  <type>100000001</type>
+</environmentvariabledefinition>

@@ -1,0 +1,263 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "shared_commondataserviceforapps": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "ya_sharedcommondataserviceforapps_2f56e"
+        },
+        "api": {
+          "name": "shared_commondataserviceforapps"
+        }
+      },
+      "shared_office365": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "ya_ueno_office365"
+        },
+        "api": {
+          "name": "shared_office365"
+        }
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        },
+        "Ueno 催促を始める日数 (ya_ueno_reminddays)": {
+          "defaultValue": 3,
+          "type": "Int",
+          "metadata": {
+            "schemaName": "ya_ueno_reminddays",
+            "description": "公開終了日の何日前から、未確認の人に催促のメールを送るか"
+          }
+        }
+      },
+      "triggers": {
+        "毎日 9 時": {
+          "type": "Recurrence",
+          "recurrence": {
+            "frequency": "Day",
+            "interval": 1,
+            "timeZone": "Tokyo Standard Time",
+            "schedule": {
+              "hours": [
+                "9"
+              ],
+              "minutes": [
+                0
+              ]
+            }
+          }
+        }
+      },
+      "actions": {
+        "今日": {
+          "runAfter": {},
+          "type": "Compose",
+          "inputs": "@formatDateTime(convertTimeZone(utcNow(), 'UTC', 'Tokyo Standard Time'), 'yyyy-MM-dd')"
+        },
+        "待っていない行": {
+          "runAfter": {
+            "今日": [
+              "Succeeded"
+            ]
+          },
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_commondataserviceforapps",
+              "operationId": "ListRecords",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+            },
+            "parameters": {
+              "entityName": "ya_aaduserdocuments",
+              "$select": "ya_waitcount",
+              "$filter": "ya_checkedon eq null and statecode eq 0 and ((ya_approvalid eq null and (ya_waitcount eq null or ya_waitcount lt 3) and createdon lt @{addHours(utcNow(), -1)}) or (ya_approvalid ne null and (ya_waitingsince eq null or ya_waitingsince lt @{addDays(utcNow(), -8)})))"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        },
+        "待っていない行ごと": {
+          "runAfter": {
+            "待っていない行": [
+              "Succeeded"
+            ]
+          },
+          "type": "Foreach",
+          "foreach": "@outputs('待っていない行')?['body/value']",
+          "runtimeConfiguration": {
+            "concurrency": {
+              "repetitions": 1
+            }
+          },
+          "actions": {
+            "確認依頼を起動し直す": {
+              "runAfter": {},
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "UpdateOnlyRecord",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "ya_aaduserdocuments",
+                  "recordId": "@items('待っていない行ごと')?['ya_aaduserdocumentid']",
+                  "item/ya_waitcount": "@add(coalesce(items('待っていない行ごと')?['ya_waitcount'], 0), 1)"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            }
+          }
+        },
+        "催促する行": {
+          "runAfter": {
+            "待っていない行ごと": [
+              "Succeeded"
+            ]
+          },
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_commondataserviceforapps",
+              "operationId": "ListRecords",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+            },
+            "parameters": {
+              "entityName": "ya_aaduserdocuments",
+              "$select": "ya_remindedon",
+              "$filter": "ya_checkedon eq null and statecode eq 0 and ya_approvalid ne null and ya_Document/ya_enddate ge @{outputs('今日')} and ya_Document/ya_enddate le @{addDays(outputs('今日'), parameters('Ueno 催促を始める日数 (ya_ueno_reminddays)'), 'yyyy-MM-dd')} and (ya_remindedon eq null or ya_remindedon lt @{convertTimeZone(outputs('今日'), 'Tokyo Standard Time', 'UTC', 'yyyy-MM-ddTHH:mm:ssZ')})",
+              "$expand": "ya_Document($select=ya_subject,ya_enddate),ya_Receiver($select=internalemailaddress)"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        },
+        "宛先の一覧": {
+          "runAfter": {
+            "催促する行": [
+              "Succeeded"
+            ]
+          },
+          "type": "Select",
+          "inputs": {
+            "from": "@outputs('催促する行')?['body/value']",
+            "select": "@toLower(coalesce(item()?['ya_Receiver']?['internalemailaddress'], ''))"
+          }
+        },
+        "重複を除いた宛先": {
+          "runAfter": {
+            "宛先の一覧": [
+              "Succeeded"
+            ]
+          },
+          "type": "Query",
+          "inputs": {
+            "from": "@union(body('宛先の一覧'), body('宛先の一覧'))",
+            "where": "@not(empty(item()))"
+          }
+        },
+        "宛先ごと": {
+          "runAfter": {
+            "重複を除いた宛先": [
+              "Succeeded"
+            ]
+          },
+          "type": "Foreach",
+          "foreach": "@body('重複を除いた宛先')",
+          "runtimeConfiguration": {
+            "concurrency": {
+              "repetitions": 1
+            }
+          },
+          "actions": {
+            "この人の行": {
+              "runAfter": {},
+              "type": "Query",
+              "inputs": {
+                "from": "@outputs('催促する行')?['body/value']",
+                "where": "@equals(toLower(coalesce(item()?['ya_Receiver']?['internalemailaddress'], '')), items('宛先ごと'))"
+              }
+            },
+            "文書の一覧": {
+              "runAfter": {
+                "この人の行": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Select",
+              "inputs": {
+                "from": "@body('この人の行')",
+                "select": "@concat('<li>', replace(replace(coalesce(item()?['ya_Document']?['ya_subject'], ''), '&', '&amp;'), '<', '&lt;'), ' (公開終了日: ', item()?['ya_Document']?['ya_enddate'], ')</li>')"
+              }
+            },
+            "催促のメールを送る": {
+              "runAfter": {
+                "文書の一覧": [
+                  "Succeeded"
+                ]
+              },
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_office365",
+                  "operationId": "SendEmailV2",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_office365"
+                },
+                "parameters": {
+                  "emailMessage/To": "@items('宛先ごと')",
+                  "emailMessage/Subject": "[資料回覧] 未確認の資料が @{length(body('この人の行'))} 件あります",
+                  "emailMessage/Body": "<p>次の資料をまだ確認していません。公開終了日までに確認してください。</p><ul>@{join(body('文書の一覧'), '')}</ul><p><a href=\"https://make.powerautomate.com/environments/@{workflow()?['tags']?['environmentName']}/approvals/received\">承認の一覧を開く</a></p>"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "この人の行ごと": {
+              "runAfter": {
+                "催促のメールを送る": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Foreach",
+              "foreach": "@body('この人の行')",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 5
+                }
+              },
+              "actions": {
+                "催促を記録する": {
+                  "runAfter": {},
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connectionName": "shared_commondataserviceforapps",
+                      "operationId": "UpdateOnlyRecord",
+                      "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                    },
+                    "parameters": {
+                      "entityName": "ya_aaduserdocuments",
+                      "recordId": "@items('この人の行ごと')?['ya_aaduserdocumentid']",
+                      "item/ya_remindedon": "@utcNow()"
+                    },
+                    "authentication": "@parameters('$authentication')"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "templateName": null
+  },
+  "schemaVersion": "1.0.0.0"
+}
