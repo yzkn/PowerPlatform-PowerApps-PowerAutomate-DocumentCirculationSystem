@@ -1,0 +1,264 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "shared_commondataserviceforapps": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "ya_sharedcommondataserviceforapps_2f56e"
+        },
+        "api": {
+          "name": "shared_commondataserviceforapps"
+        }
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        }
+      },
+      "triggers": {
+        "manual": {
+          "metadata": {
+            "operationMetadataId": "e73ed3cb-bed5-43d2-9078-de9a3a5da48b"
+          },
+          "type": "Request",
+          "kind": "PowerAppV2",
+          "inputs": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "title": "DocumentID",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "文書 (Document) の ID",
+                  "x-ms-content-hint": "TEXT"
+                },
+                "text_1": {
+                  "title": "ReceiverID",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "回覧先のユーザーの ID。コンマで区切ると、まとめて回覧する",
+                  "x-ms-content-hint": "TEXT"
+                }
+              },
+              "required": [
+                "text",
+                "text_1"
+              ]
+            }
+          }
+        }
+      },
+      "actions": {
+        "回覧の処理": {
+          "runAfter": {},
+          "type": "Scope",
+          "actions": {
+            "文書を取得する": {
+              "runAfter": {},
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "GetItem",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "ya_documents",
+                  "recordId": "@triggerBody()?['text']",
+                  "$select": "ya_subject"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "既にある行": {
+              "runAfter": {
+                "文書を取得する": [
+                  "Succeeded"
+                ]
+              },
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "ListRecords",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "ya_aaduserdocuments",
+                  "$select": "_ya_receiver_value",
+                  "$filter": "_ya_document_value eq @{triggerBody()?['text']} and statecode eq 0"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "既にある回覧先": {
+              "runAfter": {
+                "既にある行": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Select",
+              "inputs": {
+                "from": "@outputs('既にある行')?['body/value']",
+                "select": "@toLower(coalesce(item()?['_ya_receiver_value'], ''))"
+              }
+            },
+            "渡された回覧先": {
+              "runAfter": {
+                "既にある回覧先": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Query",
+              "inputs": {
+                "from": "@split(replace(toLower(triggerBody()?['text_1']), ' ', ''), ',')",
+                "where": "@not(empty(item()))"
+              }
+            },
+            "新しい回覧先": {
+              "runAfter": {
+                "渡された回覧先": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Query",
+              "inputs": {
+                "from": "@union(body('渡された回覧先'), body('渡された回覧先'))",
+                "where": "@not(contains(body('既にある回覧先'), item()))"
+              }
+            },
+            "回覧先ごとに行を作る": {
+              "runAfter": {
+                "新しい回覧先": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Foreach",
+              "foreach": "@body('新しい回覧先')",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 10
+                }
+              },
+              "actions": {
+                "未確認の行を作る": {
+                  "runAfter": {},
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connectionName": "shared_commondataserviceforapps",
+                      "operationId": "CreateRecord",
+                      "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                    },
+                    "parameters": {
+                      "entityName": "ya_aaduserdocuments",
+                      "item/ya_id": "@take(outputs('文書を取得する')?['body/ya_subject'], 100)",
+                      "item/ya_Document@odata.bind": "/ya_documents(@{triggerBody()?['text']})",
+                      "item/ya_Receiver@odata.bind": "/systemusers(@{items('回覧先ごとに行を作る')})",
+                      "item/ya_waitcount": 0
+                    },
+                    "authentication": "@parameters('$authentication')",
+                    "retryPolicy": {
+                      "type": "none"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "結果を返す": {
+          "runAfter": {
+            "回覧の処理": [
+              "Succeeded"
+            ]
+          },
+          "type": "Response",
+          "kind": "PowerApp",
+          "inputs": {
+            "statusCode": 200,
+            "body": {
+              "created": "@{length(body('新しい回覧先'))}",
+              "message": ""
+            },
+            "schema": {
+              "type": "object",
+              "properties": {
+                "created": {
+                  "title": "created",
+                  "x-ms-dynamically-added": true,
+                  "type": "string"
+                },
+                "message": {
+                  "title": "message",
+                  "x-ms-dynamically-added": true,
+                  "type": "string"
+                }
+              },
+              "additionalProperties": {}
+            }
+          }
+        },
+        "失敗を返す": {
+          "runAfter": {
+            "回覧の処理": [
+              "Failed",
+              "TimedOut"
+            ]
+          },
+          "type": "Response",
+          "kind": "PowerApp",
+          "inputs": {
+            "statusCode": 200,
+            "body": {
+              "created": "0",
+              "message": "回覧を始められなかった人がいます。もう一度試してください。始められた人には重ねて送りません。"
+            },
+            "schema": {
+              "type": "object",
+              "properties": {
+                "created": {
+                  "title": "created",
+                  "x-ms-dynamically-added": true,
+                  "type": "string"
+                },
+                "message": {
+                  "title": "message",
+                  "x-ms-dynamically-added": true,
+                  "type": "string"
+                }
+              },
+              "additionalProperties": {}
+            }
+          }
+        },
+        "失敗で終了する": {
+          "runAfter": {
+            "失敗を返す": [
+              "Succeeded"
+            ]
+          },
+          "type": "Terminate",
+          "inputs": {
+            "runStatus": "Failed",
+            "runError": {
+              "message": "回覧を始められなかった人がいます。もう一度試してください。始められた人には重ねて送りません。"
+            }
+          }
+        }
+      }
+    },
+    "templateName": null
+  },
+  "schemaVersion": "1.0.0.0"
+}

@@ -1,0 +1,381 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "shared_commondataserviceforapps": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "ya_sharedcommondataserviceforapps_2f56e"
+        },
+        "api": {
+          "name": "shared_commondataserviceforapps"
+        }
+      },
+      "shared_approvals": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "ya_sharedapprovals_86958"
+        },
+        "api": {
+          "name": "shared_approvals"
+        }
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        }
+      },
+      "triggers": {
+        "回覧の行が追加されたとき": {
+          "type": "OpenApiConnectionWebhook",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_commondataserviceforapps",
+              "operationId": "SubscribeWebhookTrigger",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+            },
+            "parameters": {
+              "subscriptionRequest/message": 4,
+              "subscriptionRequest/entityname": "ya_aaduserdocument",
+              "subscriptionRequest/scope": 4,
+              "subscriptionRequest/filteringattributes": "ya_waitcount",
+              "subscriptionRequest/filterexpression": "ya_checkedon eq null and statecode eq 0"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        }
+      },
+      "actions": {
+        "行を読む": {
+          "runAfter": {},
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_commondataserviceforapps",
+              "operationId": "GetItem",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+            },
+            "parameters": {
+              "entityName": "ya_aaduserdocuments",
+              "recordId": "@triggerOutputs()?['body/ya_aaduserdocumentid']"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        },
+        "承認がまだ無いか": {
+          "runAfter": {
+            "行を読む": [
+              "Succeeded"
+            ]
+          },
+          "type": "If",
+          "expression": {
+            "equals": [
+              "@empty(outputs('行を読む')?['body/ya_approvalid'])",
+              true
+            ]
+          },
+          "actions": {
+            "依頼する文書": {
+              "runAfter": {},
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "GetItem",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "ya_documents",
+                  "recordId": "@outputs('行を読む')?['body/_ya_document_value']"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "依頼する発信者": {
+              "runAfter": {
+                "依頼する文書": [
+                  "Succeeded"
+                ]
+              },
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "GetItem",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "systemusers",
+                  "recordId": "@outputs('依頼する文書')?['body/_createdby_value']",
+                  "$select": "fullname,internalemailaddress"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "依頼する回覧先": {
+              "runAfter": {
+                "依頼する発信者": [
+                  "Succeeded"
+                ]
+              },
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "GetItem",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "systemusers",
+                  "recordId": "@outputs('行を読む')?['body/_ya_receiver_value']",
+                  "$select": "fullname,internalemailaddress"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "ファイルがあるか": {
+              "runAfter": {
+                "依頼する回覧先": [
+                  "Succeeded"
+                ]
+              },
+              "type": "If",
+              "expression": {
+                "equals": [
+                  "@empty(outputs('依頼する文書')?['body/ya_documentfile_name'])",
+                  false
+                ]
+              },
+              "actions": {
+                "文書ファイルをダウンロードする": {
+                  "runAfter": {},
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connectionName": "shared_commondataserviceforapps",
+                      "operationId": "GetEntityFileImageFieldContent",
+                      "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                    },
+                    "parameters": {
+                      "entityName": "ya_documents",
+                      "recordId": "@outputs('依頼する文書')?['body/ya_documentid']",
+                      "fileImageFieldName": "ya_documentfile"
+                    },
+                    "authentication": "@parameters('$authentication')"
+                  }
+                },
+                "ファイルを付けて承認を作る": {
+                  "runAfter": {
+                    "文書ファイルをダウンロードする": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connectionName": "shared_approvals",
+                      "operationId": "CreateAnApproval",
+                      "apiId": "/providers/Microsoft.PowerApps/apis/shared_approvals"
+                    },
+                    "parameters": {
+                      "approvalType": "CustomResponse",
+                      "ApprovalCreationInput/responseOptions": [
+                        "確認済"
+                      ],
+                      "ApprovalCreationInput/title": "[@{coalesce(outputs('依頼する文書')?['body/ya_priority@OData.Community.Display.V1.FormattedValue'], '優先度なし')}] @{outputs('依頼する文書')?['body/ya_subject']}",
+                      "ApprovalCreationInput/assignedTo": "@{outputs('依頼する回覧先')?['body/internalemailaddress']};",
+                      "ApprovalCreationInput/details": "資料を確認し、[確認済] を選択してください。\n\n件名: @{outputs('依頼する文書')?['body/ya_subject']}\n\n概要: @{outputs('依頼する文書')?['body/ya_overview']}\n\n発信者: @{outputs('依頼する発信者')?['body/fullname']}\n\n公開終了日: @{outputs('依頼する文書')?['body/ya_enddate']}",
+                      "ApprovalCreationInput/requestor": "@{outputs('依頼する発信者')?['body/internalemailaddress']};",
+                      "ApprovalCreationInput/enableNotifications": true,
+                      "ApprovalCreationInput/enableReassignment": true,
+                      "ApprovalCreationInput/attachments": [
+                        {
+                          "name": "@outputs('依頼する文書')?['body/ya_documentfile_name']",
+                          "content": "@body('文書ファイルをダウンロードする')"
+                        }
+                      ]
+                    },
+                    "authentication": "@parameters('$authentication')"
+                  }
+                }
+              },
+              "else": {
+                "actions": {
+                  "ファイルなしで承認を作る": {
+                    "runAfter": {},
+                    "type": "OpenApiConnection",
+                    "inputs": {
+                      "host": {
+                        "connectionName": "shared_approvals",
+                        "operationId": "CreateAnApproval",
+                        "apiId": "/providers/Microsoft.PowerApps/apis/shared_approvals"
+                      },
+                      "parameters": {
+                        "approvalType": "CustomResponse",
+                        "ApprovalCreationInput/responseOptions": [
+                          "確認済"
+                        ],
+                        "ApprovalCreationInput/title": "[@{coalesce(outputs('依頼する文書')?['body/ya_priority@OData.Community.Display.V1.FormattedValue'], '優先度なし')}] @{outputs('依頼する文書')?['body/ya_subject']}",
+                        "ApprovalCreationInput/assignedTo": "@{outputs('依頼する回覧先')?['body/internalemailaddress']};",
+                        "ApprovalCreationInput/details": "資料を確認し、[確認済] を選択してください。\n\n件名: @{outputs('依頼する文書')?['body/ya_subject']}\n\n概要: @{outputs('依頼する文書')?['body/ya_overview']}\n\n発信者: @{outputs('依頼する発信者')?['body/fullname']}\n\n公開終了日: @{outputs('依頼する文書')?['body/ya_enddate']}",
+                        "ApprovalCreationInput/requestor": "@{outputs('依頼する発信者')?['body/internalemailaddress']};",
+                        "ApprovalCreationInput/enableNotifications": true,
+                        "ApprovalCreationInput/enableReassignment": true
+                      },
+                      "authentication": "@parameters('$authentication')"
+                    }
+                  }
+                }
+              }
+            },
+            "承認の ID を記録する": {
+              "runAfter": {
+                "ファイルがあるか": [
+                  "Succeeded"
+                ]
+              },
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "UpdateOnlyRecord",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "ya_aaduserdocuments",
+                  "recordId": "@triggerOutputs()?['body/ya_aaduserdocumentid']",
+                  "item/ya_approvalid": "@coalesce(outputs('ファイルを付けて承認を作る')?['body/name'], outputs('ファイルなしで承認を作る')?['body/name'])"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          }
+        },
+        "待ち始めた日時を記録する": {
+          "runAfter": {
+            "承認がまだ無いか": [
+              "Succeeded"
+            ]
+          },
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_commondataserviceforapps",
+              "operationId": "UpdateOnlyRecord",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+            },
+            "parameters": {
+              "entityName": "ya_aaduserdocuments",
+              "recordId": "@triggerOutputs()?['body/ya_aaduserdocumentid']",
+              "item/ya_waitingsince": "@utcNow()"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        },
+        "確認を待つ": {
+          "runAfter": {
+            "待ち始めた日時を記録する": [
+              "Succeeded"
+            ]
+          },
+          "type": "OpenApiConnectionWebhook",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_approvals",
+              "operationId": "WaitForAnApproval",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_approvals"
+            },
+            "parameters": {
+              "approvalName": "@coalesce(outputs('行を読む')?['body/ya_approvalid'], outputs('承認の ID を記録する')?['body/ya_approvalid'])"
+            },
+            "authentication": "@parameters('$authentication')"
+          },
+          "limit": {
+            "timeout": "P7D"
+          }
+        },
+        "回答のコメント": {
+          "runAfter": {
+            "確認を待つ": [
+              "Succeeded"
+            ]
+          },
+          "type": "Select",
+          "inputs": {
+            "from": "@outputs('確認を待つ')?['body/responses']",
+            "select": "@concat(item()?['responder']?['displayName'], ': ', coalesce(item()?['comments'], ''))"
+          }
+        },
+        "確認を記録する": {
+          "runAfter": {
+            "回答のコメント": [
+              "Succeeded"
+            ]
+          },
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_commondataserviceforapps",
+              "operationId": "UpdateOnlyRecord",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+            },
+            "parameters": {
+              "entityName": "ya_aaduserdocuments",
+              "recordId": "@triggerOutputs()?['body/ya_aaduserdocumentid']",
+              "item/ya_checkedon": "@coalesce(outputs('確認を待つ')?['body/completionDate'], utcNow())",
+              "item/ya_comments": "@take(join(body('回答のコメント'), decodeUriComponent('%0A')), 2000)"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        },
+        "同じ承認を待ち直す": {
+          "runAfter": {
+            "確認を待つ": [
+              "TimedOut"
+            ]
+          },
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_commondataserviceforapps",
+              "operationId": "UpdateOnlyRecord",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+            },
+            "parameters": {
+              "entityName": "ya_aaduserdocuments",
+              "recordId": "@triggerOutputs()?['body/ya_aaduserdocumentid']",
+              "item/ya_waitcount": "@add(coalesce(outputs('行を読む')?['body/ya_waitcount'], 0), 1)"
+            },
+            "authentication": "@parameters('$authentication')"
+          },
+          "description": "フローの実行は 30 日で終わるため、7 日ごとに行を更新して新しい実行で待つ。回答が先に届いていても受け取れる"
+        },
+        "次の実行に任せる": {
+          "runAfter": {
+            "同じ承認を待ち直す": [
+              "Succeeded"
+            ]
+          },
+          "type": "Terminate",
+          "inputs": {
+            "runStatus": "Succeeded"
+          }
+        }
+      }
+    },
+    "templateName": null
+  },
+  "schemaVersion": "1.0.0.0"
+}
